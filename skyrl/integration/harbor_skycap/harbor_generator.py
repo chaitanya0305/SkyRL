@@ -37,12 +37,15 @@ from harbor.models.agent.name import AgentName
 from harbor.models.trial.config import TrialConfig
 from harbor.trial.trial import Trial
 from loguru import logger
-from skycap import CapturePool, PathRuleError
-from skycap.paths import load_rule
 from tqdm import tqdm
 
+from skycap import CapturePool, PathRuleError
+from skycap.paths import load_rule
 from skyrl.backends.skyrl_train.fields import GeneratorInputKey, GeneratorOutputKey
 from skyrl.backends.skyrl_train.inference_servers.base import ConversationType
+from skyrl.integration.harbor.trial_metrics import TrialAttempts, trial_metrics
+from skyrl.integration.harbor_skycap.compose import TrialChecks, TrialOutcome, compose
+from skyrl.integration.harbor_skycap.record_index import RecordLog
 from skyrl.train.generators.base import (
     GeneratorInput,
     GeneratorInterface,
@@ -58,10 +61,6 @@ from skyrl.train.generators.skycap_store import (
 from skyrl.train.generators.utils import build_vllm_cache_salt
 from skyrl.train.utils.rate_limiter import create_rate_limiter
 from skyrl.utils import stage_trace
-
-from ..harbor.trial_metrics import TrialAttempts, trial_metrics
-from .compose import TrialChecks, TrialOutcome, compose
-from .record_index import RecordLog
 
 litellm.suppress_debug_info = True
 
@@ -228,6 +227,7 @@ class HarborSkycapGenerator(GeneratorInterface):
     def _compose_options(self) -> Dict[str, Any]:
         return dict(
             overlong_filtering=self.generator_cfg.apply_overlong_filtering,
+            timeout_mask_instance_fraction=self.generator_cfg.timeout_mask_instance_fraction,
             top_k=self.generator_cfg.sampling_params.top_k,
             sample_support=getattr(self.generator_cfg.inference_engine, "enable_return_sample_support_set", False),
             routed_experts=self._routed_experts,
@@ -275,9 +275,11 @@ class HarborSkycapGenerator(GeneratorInterface):
             self._first_batch_done = True
             # A trial with something to train names its capture, whether its samples came back or stayed on the server.
             if not any(outcome.capture_id is not None for outcome in outcomes):
+                # Where Harbor writes the trials when the template names no directory.
+                trials_dir = self._template.get("trials_dir") or TrialConfig.model_fields["trials_dir"].default
                 raise RuntimeError(
                     f"No trajectory in the first batch ({len(outcomes)}) has anything to train; each trial's "
-                    f"exception.txt and agent logs are under {self._template.get('trials_dir')}. "
+                    f"exception.txt and agent logs are under {trials_dir}. "
                     "skycap.check_first_batch=false skips this check."
                 )
         return outcomes, trial_metrics(attempts)
@@ -359,7 +361,7 @@ class HarborSkycapGenerator(GeneratorInterface):
                 attempts.record(results)
                 exception = results.exception_info.exception_type if results.exception_info else None
                 if exception == "AgentTimeoutError":
-                    # Masked, not retried, as the sibling does.
+                    # Not retried, as the sibling does; compose masks it, alone or with its instance.
                     reward, stop_reason = 0.0, "agent_timeout"
                 elif await asyncio.to_thread(_ran_out_of_context, results):
                     # Trains with reward 0, as the sibling does.
@@ -376,6 +378,15 @@ class HarborSkycapGenerator(GeneratorInterface):
                 self.records.add(phase, trajectory_id, attempt, trajectory)
 
         result = trajectory.result
+        if stop_reason == "agent_timeout":
+            # Masked whatever skycap captured, so a capture problem below must not turn it into a retried error.
+            # No capture_id: compose masks it, so a stored pool discards its samples rather than composing them.
+            return TrialOutcome(
+                trajectory_id=trajectory_id,
+                samples=[] if isinstance(result, CapturedFinish) else result.samples,
+                stop_reason=stop_reason,
+                unbridged_calls=result.unbridged_calls,
+            )
         if result.status != "finished":
             # The trajectory failed inside skycap (e.g. an unattributable prompt): its samples may miss a turn.
             logger.warning(f"Trajectory {trajectory_id}: skycap status {result.status!r}, not training on it")

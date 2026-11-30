@@ -16,9 +16,11 @@ trial, from the last row, and applies it to all of the trial's rows. Each row is
 trained token: everything before is prompt, and the loss mask says which of the
 rest the model sampled.
 
-The masking policy is the sibling's: an instance with any rollout that timed
-out or failed is masked whole, and a trial that hit the context limit trains
-with its reward unless overlong filtering is on.
+The masking policy is the sibling's, from ``harbor/masking.py``: an instance
+with a failed rollout is masked whole, and so is one where at least
+``timeout_mask_instance_fraction`` of its rollouts timed out; below that, the
+timed-out rollouts mask only themselves. A trial that hit the context limit
+trains with its reward unless overlong filtering is on.
 
 With ``include_images``, each row carries its path's ``pixel_values`` and ``image_grid_thw``, its images in
 placeholder order. A row without images (a masked rollout's placeholder) carries zero-row tensors, as the
@@ -37,8 +39,8 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 import torch
-from skycap import Sample
 
+from skycap import Sample
 from skyrl.backends.skyrl_train.fields import GeneratorOutputKey
 from skyrl.backends.skyrl_train.utils.routed_experts import (
     RoutedExpertIndices,
@@ -49,10 +51,13 @@ from skyrl.backends.skyrl_train.utils.sample_support import (
     SAMPLE_SUPPORT_LOGPROBS_DTYPE,
     CompactSampleSupport,
 )
+from skyrl.integration.harbor.masking import (
+    TIMEOUT_MASK_INSTANCE_FRACTION,
+    mask_failed_trials,
+)
 from skyrl.train.generators.base import GeneratorOutput, TrajectoryID
 from skyrl.train.generators.utils import get_rollout_metrics
 
-MASKED_STOP_REASONS = frozenset({"agent_timeout", "error"})
 #: The processor output the trainer takes for an image: Qwen-VL's and Qwen3.5's.
 VISION_KEYS = frozenset({"pixel_values", "image_grid_thw"})
 
@@ -154,6 +159,7 @@ def compose(
     outcomes: List[TrialOutcome],
     *,
     overlong_filtering: bool,
+    timeout_mask_instance_fraction: float = TIMEOUT_MASK_INSTANCE_FRACTION,
     top_k: int = -1,
     sample_support: bool = False,
     routed_experts: bool = False,
@@ -161,17 +167,20 @@ def compose(
 ) -> GeneratorOutput:
     """``top_k`` bounds sampler-support rows, as SkyRL's own capture does.
 
+    ``timeout_mask_instance_fraction`` is ``generator.timeout_mask_instance_fraction``.
     ``sample_support`` says the engine returns sampler support, so a batch with nothing to train
     still carries (empty) support rows, as every other batch will. ``routed_experts`` says the same
     of routes (R3); every trained row must then have them. ``include_images`` adds each row's vision features.
     """
-    masked_instances = {o.trajectory_id.instance_id for o in outcomes if o.stop_reason in MASKED_STOP_REASONS}
+    masked, masking_counts = mask_failed_trials(
+        [(o.trajectory_id.instance_id, o.stop_reason) for o in outcomes], timeout_mask_instance_fraction
+    )
 
     groups: List[List[_Row]] = []
     trained: List[TrialOutcome] = []
-    for outcome in outcomes:
+    for outcome, is_masked in zip(outcomes, masked):
         rows: List[_Row] = []
-        if outcome.trajectory_id.instance_id not in masked_instances:
+        if not is_masked:
             rows = [row for row in map(split, outcome.samples) if row is not None]
             if rows:
                 trained.append(outcome)
@@ -203,15 +212,14 @@ def compose(
         )
     }
     times: List[Optional[float]] = []
-    for outcome, rows in zip(outcomes, groups):
-        masked = outcome.trajectory_id.instance_id in masked_instances
+    for outcome, rows, is_masked in zip(outcomes, groups, masked):
         for position, row in enumerate(rows):
             last = position == len(rows) - 1
             out[GeneratorOutputKey.PROMPT_TOKEN_IDS].append(row.prompt)
             out[GeneratorOutputKey.RESPONSE_IDS].append(row.response)
-            out[GeneratorOutputKey.REWARDS].append(0.0 if masked else outcome.reward)
+            out[GeneratorOutputKey.REWARDS].append(0.0 if is_masked else outcome.reward)
             out[GeneratorOutputKey.LOSS_MASKS].append(row.loss_mask)
-            out[GeneratorOutputKey.STOP_REASONS].append("error" if masked else outcome.stop_reason)
+            out[GeneratorOutputKey.STOP_REASONS].append("error" if is_masked else outcome.stop_reason)
             out[GeneratorOutputKey.ROLLOUT_LOGPROBS].append(row.logprobs)
             out[GeneratorOutputKey.TRAJECTORY_IDS].append(outcome.trajectory_id)
             out[GeneratorOutputKey.IS_LAST_STEP].append(last)
@@ -224,7 +232,7 @@ def compose(
         trajectory_generation_times=None if any(t is None for t in times) else times,
         rollout_expert_indices=routes,
         rollout_sample_support=support,
-        rollout_metrics=_metrics(outcomes, trained, masked_instances),
+        rollout_metrics=_metrics(outcomes, trained, masking_counts),
     )
 
 
@@ -306,7 +314,9 @@ def _rollout_routes(groups: List[List[_Row]], real: List[_Row]) -> Optional[List
     return [dummy if row.routes is None else row.routes for rows in groups for row in rows]
 
 
-def _metrics(outcomes: List[TrialOutcome], trained: List[TrialOutcome], masked_instances: set) -> Dict[str, Any]:
+def _metrics(
+    outcomes: List[TrialOutcome], trained: List[TrialOutcome], masking_counts: Dict[str, int]
+) -> Dict[str, Any]:
     metrics: Dict[str, Any] = {}
     if trained:
         # One entry per rollout: its longest path, which holds the most of what it generated.
@@ -323,9 +333,7 @@ def _metrics(outcomes: List[TrialOutcome], trained: List[TrialOutcome], masked_i
         metrics["generate/skycap/trajectories_context_length_exceeded"] = sum(
             o.stop_reason == "context_length" for o in trained
         )
-    metrics["generate/skycap/num_timeout_trajectories"] = sum(o.stop_reason == "agent_timeout" for o in outcomes)
-    metrics["generate/skycap/num_error_trajectories"] = sum(o.stop_reason == "error" for o in outcomes)
-    metrics["generate/skycap/num_masked_instances"] = len(masked_instances)
+    metrics.update({f"generate/skycap/{name}": count for name, count in masking_counts.items()})
     # Which trajectories to open in the viewer: each forks at its first unbridged call.
     metrics["generate/skycap/num_unbridged_trajectories"] = sum(o.unbridged_calls > 0 for o in outcomes)
     metrics["generate/skycap/num_unbridged_calls"] = sum(o.unbridged_calls for o in outcomes)
