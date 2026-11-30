@@ -21,14 +21,13 @@ from skyrl.backends.skyrl_train.inference_servers.common import (
     default_bind_host,
     get_node_ip,
 )
+from skyrl.integration.harbor_skycap.compose import TrialChecks, compose
 from skyrl.train.generators.base import GeneratorOutput
 from skyrl.train.generators.skycap_store import (
     SkycapServers,
     StoredCaptureServer,
     start_server_pool,
 )
-
-from .compose import TrialChecks, compose
 
 
 @ray.remote(num_cpus=0)
@@ -43,7 +42,7 @@ class SkycapServerActor(StoredCaptureServer):
     ) -> None:
         from skycap import CaptureService
         from skycap.exposure import load_exposure
-        from skyrl.train.generators.skycap_engine import SkyRLEngine
+        from skyrl.integration.harbor_skycap.engine import SkyRLEngine
 
         node_ip = get_node_ip()
         super().__init__(
