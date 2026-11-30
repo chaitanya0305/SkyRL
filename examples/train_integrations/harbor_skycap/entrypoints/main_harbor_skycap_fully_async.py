@@ -14,7 +14,7 @@ from skyrl.train.utils import validate_cfg
 from skyrl.train.utils.utils import initialize_ray
 
 from ...harbor.entrypoints.main_harbor import HARBOR_DEFAULT_CONFIG, _deep_merge
-from ..record_index import SkycapRecordIndex
+from skyrl.integration.harbor_skycap.record_index import SkycapRecordIndex
 from .main_harbor_skycap import HarborSkycapConfig, HarborSkycapExp, _exposure
 
 

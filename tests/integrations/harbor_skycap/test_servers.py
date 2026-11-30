@@ -14,7 +14,7 @@ import pytest_asyncio  # noqa: E402
 import ray  # noqa: E402
 from aiohttp.test_utils import TestServer  # noqa: E402
 
-from examples.train_integrations.harbor_skycap.servers import (
+from skyrl.integration.harbor_skycap.servers import (
     start_servers,  # noqa: E402
 )
 from tests.integrations.harbor_skycap.fakes import (  # noqa: E402
@@ -42,7 +42,7 @@ def local_ray():
 
 @pytest.mark.asyncio
 async def test_a_pool_of_servers_serves_a_batch_and_writes_it(local_ray, tmp_path, monkeypatch) -> None:
-    from examples.train_integrations.harbor_skycap import harbor_generator
+    from skyrl.integration.harbor_skycap import harbor_generator
     from tests.integrations.harbor_skycap.fakes import FakeTrial
     from tests.integrations.harbor_skycap.test_harbor_skycap import (
         batch,
@@ -89,7 +89,7 @@ EXPOSURES = "tests.integrations.harbor_skycap.test_exposure"
 
 @pytest.mark.asyncio
 async def test_each_server_exposes_its_harness_routes_to_agents_in_sandboxes(local_ray, tmp_path, monkeypatch) -> None:
-    from examples.train_integrations.harbor_skycap import harbor_generator
+    from skyrl.integration.harbor_skycap import harbor_generator
     from tests.integrations.harbor_skycap.fakes import FakeTrial
     from tests.integrations.harbor_skycap.test_harbor_skycap import (
         batch,
@@ -156,7 +156,7 @@ def test_a_failed_exposure_fails_the_start_and_releases_the_pool(local_ray, tmp_
 @pytest_asyncio.fixture
 async def stored(local_ray, tmp_path, monkeypatch):
     """Two server actors, and a generator that keeps each group on one of them."""
-    from examples.train_integrations.harbor_skycap import harbor_generator
+    from skyrl.integration.harbor_skycap import harbor_generator
     from tests.integrations.harbor_skycap.fakes import FakeTrial
     from tests.integrations.harbor_skycap.test_harbor_skycap import (
         generator_cfg,
@@ -279,7 +279,7 @@ async def test_generate_spreads_a_batch_over_every_server_given_their_actors(sto
 
 @pytest.mark.asyncio
 async def test_a_stored_group_masks_and_retries_as_the_http_path_does(stored) -> None:
-    from examples.train_integrations.harbor_skycap import harbor_generator
+    from skyrl.integration.harbor_skycap import harbor_generator
     from tests.integrations.harbor_skycap.test_harbor_skycap import batch
 
     gen, servers, trials = stored.make(), stored.servers, stored.trials
@@ -310,8 +310,8 @@ async def test_a_first_stored_group_with_nothing_to_train_stops_the_run(stored) 
 
 @pytest.mark.asyncio
 async def test_stored_groups_keep_path_selection_trial_metrics_and_record_locations(stored) -> None:
-    from examples.train_integrations.harbor_skycap.record_index import RecordLog
     from skycap import record
+    from skyrl.integration.harbor_skycap.record_index import RecordLog
     from tests.integrations.harbor_skycap.test_harbor_skycap import batch
 
     records = RecordLog()
