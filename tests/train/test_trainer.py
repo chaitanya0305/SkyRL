@@ -271,6 +271,8 @@ def test_apply_reward_kl_penalty_ignores_dp_padding_rows(dummy_config):
     statistics or the adaptive KL controller's update."""
     dummy_config.trainer.algorithm.use_kl_in_reward = True
     dummy_config.trainer.algorithm.kl_ctrl.type = "adaptive"
+    # Non-zero start, otherwise the coefficient stays 0 whatever the controller does.
+    dummy_config.trainer.algorithm.kl_loss_coef = 0.1
     dummy_config.trainer.algorithm.kl_ctrl.kl_target = 0.01
     dummy_config.trainer.algorithm.kl_ctrl.horizon = 10
 
@@ -366,11 +368,44 @@ def test_calc_advantages_and_returns_all_rows_loss_masked(dummy_config, estimato
     assert torch.isfinite(data["advantages"]).all()
 
 
+def test_apply_reward_kl_penalty_all_rows_loss_masked(dummy_config):
+    """If every row is loss-masked, there is no KL signal: the adaptive controller must keep its
+    coefficient and the reported KL metrics must stay finite."""
+    dummy_config.trainer.algorithm.use_kl_in_reward = True
+    dummy_config.trainer.algorithm.kl_ctrl.type = "adaptive"
+    # Non-zero start, otherwise the coefficient stays 0 whatever the controller does.
+    dummy_config.trainer.algorithm.kl_loss_coef = 0.1
+    dummy_config.trainer.algorithm.kl_ctrl.kl_target = 0.025
+    dummy_config.trainer.algorithm.kl_ctrl.horizon = 10
+    trainer = RayPPOTrainer(
+        cfg=dummy_config,
+        tracker=None,
+        tokenizer=None,
+        train_dataset=DummyDataset(),
+        eval_dataset=DummyDataset(),
+        inference_engine_client=None,
+        generator=dummy_generator,
+    )
+    trainer.reward_kl_controller = get_kl_controller(dummy_config.trainer.algorithm)
+    initial_coef = trainer.reward_kl_controller.value
+
+    data = _append_filtered_group(_make_padding_test_batch())
+    data["loss_mask"] = torch.zeros_like(data["loss_mask"])
+    data = trainer.apply_reward_kl_penalty(data)
+
+    assert trainer.reward_kl_controller.value == approx(initial_coef)
+    for key in ("avg_kl", "avg_kl_max"):
+        assert np.isfinite(data.metadata["metrics"][key])
+    assert torch.isfinite(data["rewards"]).all()
+
+
 def test_apply_reward_kl_penalty_ignores_zero_variance_filtered_rows(dummy_config):
     """Loss-masked (zero-variance filtered) rows have zero KL by construction; they must not dilute
     the KL statistics or change the adaptive KL controller's update."""
     dummy_config.trainer.algorithm.use_kl_in_reward = True
     dummy_config.trainer.algorithm.kl_ctrl.type = "adaptive"
+    # Non-zero start, otherwise the coefficient stays 0 whatever the controller does.
+    dummy_config.trainer.algorithm.kl_loss_coef = 0.1
     # Between the diluted (~0.019) and true (~0.031) mean KL, so counting the filtered rows flips
     # the direction of the controller update, not just its size.
     dummy_config.trainer.algorithm.kl_ctrl.kl_target = 0.025
