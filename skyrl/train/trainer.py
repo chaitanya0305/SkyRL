@@ -1753,7 +1753,7 @@ class RayPPOTrainer:
             "global_step": self.global_step,
             "config": asdict(self.cfg),
         }
-        if self.reward_kl_controller is not None:
+        if isinstance(self.reward_kl_controller, AdaptiveKLController):
             # The adaptive controller's coefficient evolves every step; persist it so resume continues from it.
             trainer_state["reward_kl_coef"] = self.reward_kl_controller.value
         trainer_state_path = os.path.join(global_step_folder, "trainer_state.pt")
@@ -1862,8 +1862,9 @@ class RayPPOTrainer:
         logger.info("Successfully loaded trainer state")
         if saved_global_step != global_step:
             logger.warning(f"Global step mismatch: path={global_step}, saved={saved_global_step}. Using path value.")
-        # Checkpoints saved before the coefficient was persisted fall back to `kl_loss_coef`.
-        if self.reward_kl_controller is not None and "reward_kl_coef" in trainer_state:
+        # Only an adaptive run saves its coefficient, and only an adaptive controller restores it: a fixed
+        # controller always uses the configured `kl_loss_coef`. Older checkpoints fall back to `kl_loss_coef`.
+        if isinstance(self.reward_kl_controller, AdaptiveKLController) and "reward_kl_coef" in trainer_state:
             self.reward_kl_controller.value = float(trainer_state["reward_kl_coef"])
             logger.info(f"Restored reward KL coefficient: {self.reward_kl_controller.value}")
 
